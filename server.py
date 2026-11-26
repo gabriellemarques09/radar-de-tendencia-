@@ -5,30 +5,13 @@ from pathlib import Path
 from datetime import date
 from http.cookies import SimpleCookie
 from threading import Lock, Thread, Event
+from db import conn, initialize, POSTGRES
 
 ROOT=Path(__file__).resolve().parent
-DB=Path(os.getenv('RADAR_DB', str(ROOT/'radar.sqlite3')))
 SESSIONS={}
 ATTEMPTS={}
 LOCK=Lock()
-
-def conn():
-    c=sqlite3.connect(DB, timeout=10)
-    c.row_factory=sqlite3.Row
-    c.execute('PRAGMA foreign_keys=ON')
-    return c
-
-with conn() as c:
-    c.executescript('''
-    CREATE TABLE IF NOT EXISTS themes(id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', sensitive INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS daily_rankings(day TEXT NOT NULL, theme_id INTEGER NOT NULL REFERENCES themes(id), position INTEGER NOT NULL CHECK(position BETWEEN 1 AND 10), mentions INTEGER NOT NULL DEFAULT 0 CHECK(mentions>=0), growth REAL, score REAL, finalized INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(day,theme_id), UNIQUE(day,position));
-    CREATE TABLE IF NOT EXISTS references_manual(id INTEGER PRIMARY KEY, theme_id INTEGER NOT NULL REFERENCES themes(id), day TEXT NOT NULL, brand TEXT NOT NULL, platform TEXT NOT NULL, description TEXT NOT NULL, url TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-    CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY, theme_id INTEGER NOT NULL REFERENCES themes(id), day TEXT NOT NULL, platform TEXT NOT NULL, author TEXT, description TEXT, url TEXT, engagement INTEGER, source TEXT);
-    CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY, action TEXT NOT NULL, reference_id INTEGER, actor_name TEXT NOT NULL, actor_email TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-    ''')
-    cols={r['name'] for r in c.execute('PRAGMA table_info(references_manual)')}
-    if 'created_by_email' not in cols:
-        c.execute('ALTER TABLE references_manual ADD COLUMN created_by_email TEXT')
+initialize()
 
 def valid_day(s):
     try:return date.fromisoformat(s).isoformat()==s
@@ -49,7 +32,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
         super().end_headers()
     def respond(self,status,data,headers=None):
-        raw=json.dumps(data,ensure_ascii=False).encode()
+        raw=json.dumps(data,ensure_ascii=False,default=str).encode()
         self.send_response(status)
         self.send_header('Content-Type','application/json; charset=utf-8')
         self.send_header('Cache-Control','no-store')
@@ -88,7 +71,7 @@ class Handler(SimpleHTTPRequestHandler):
                 with conn() as c:
                     run=c.execute('SELECT finished_at,articles_new,sources_ok,sources_failed,errors FROM collection_runs ORDER BY id DESC LIMIT 1').fetchone()
                 return self.respond(200,{'last_run':dict(run) if run else None})
-            except sqlite3.OperationalError:return self.respond(200,{'last_run':None})
+            except Exception:return self.respond(200,{'last_run':None})
         if parsed.path=='/api/ranking':
             day=parse_qs(parsed.query).get('day',[''])[0]
             if not valid_day(day):return self.respond(400,{'error':'Data inválida'})
@@ -150,8 +133,10 @@ def collection_worker(stop):
         stop.wait(3*3600)
 
 if __name__=='__main__':
+    if os.getenv('RENDER') and not POSTGRES:
+        raise SystemExit('DATABASE_URL ausente. Configure o Supabase no Render antes de publicar.')
     if os.getenv('RADAR_AUTO_COLLECT','1')=='1':
         Thread(target=collection_worker,args=(Event(),),daemon=True,name='radar-news-collector').start()
     port=int(os.getenv('PORT','8000'))
     print(f'Radar: http://localhost:{port}')
-    ThreadingHTTPServer((os.getenv('RADAR_BIND','127.0.0.1'),port),Handler).serve_forever()
+    ThreadingHTTPServer((os.getenv('RADAR_BIND','0.0.0.0' if os.getenv('PORT') else '127.0.0.1'),port),Handler).serve_forever()

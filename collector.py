@@ -18,7 +18,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from server import conn
+from db import conn, POSTGRES
 
 TZ = ZoneInfo('America/Sao_Paulo')
 USER_AGENT = 'RadarTendencia/1.0 (+RSS news monitoring)'
@@ -109,6 +109,7 @@ def cluster_articles(articles):
     return groups
 
 def setup():
+    if POSTGRES: return
     with conn() as c:
         c.executescript('''
         CREATE TABLE IF NOT EXISTS news_articles(
